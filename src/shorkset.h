@@ -33,7 +33,9 @@
 #define CONFIG_NET_IFS_LEN          1024
 #define CONFONTS_DIR                "/usr/share/consolefonts"
 #ifdef FB
-    #define DISP_MENU_MAX           (4 + 6 + MAX_VBE_MODES)
+    #define DISP_MENU_MAX           (10 + MAX_VBE_MODES)
+#else
+    #define DISP_MENU_MAX           7
 #endif
 #define DOT_CONF                    "/etc/shorkset.conf"
 #define KERNEL_VER_LEN              16
