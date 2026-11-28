@@ -16,6 +16,9 @@
 #define SHORKSET
 
 #include "shorkmenu.h"
+#ifdef FB
+#include "vbe.h"
+#endif
 
 #include <linux/limits.h>
 
@@ -29,6 +32,9 @@
 #define CONFIG_MODULES_LEN          1024
 #define CONFIG_NET_IFS_LEN          1024
 #define CONFONTS_DIR                "/usr/share/consolefonts"
+#ifdef FB
+    #define DISP_MENU_MAX           (4 + 6 + MAX_VBE_MODES)
+#endif
 #define DOT_CONF                    "/etc/shorkset.conf"
 #define KERNEL_VER_LEN              16
 #define KEYMAPS_DIR                 "/usr/share/keymaps"
@@ -151,6 +157,10 @@ static const int PCMCIA_BRIDGES_LEN = sizeof(PCMCIA_BRIDGES) /
     sizeof(PCMCIA_BRIDGES[0]);
 
 
+
+#ifdef FB
+int appendVBESection(MenuItem*, int, const char*, VBE_MODE_TYPE);
+#endif
 
 void applyFontColFiles(char*);
 void applyFontColTtys(char*);

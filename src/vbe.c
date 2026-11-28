@@ -2,288 +2,281 @@
     ######################################################
     ##             SHORK UTILITY - SHORKSET             ##
     ######################################################
-    ## VESA BIOS Extensions (VBE) mode probing via VM86 ##
+    ## VESA BIOS Extensions (VBE) mode probing via      ##
+    ## Linux Real Mode Interface/vm86                   ##
     ######################################################
     ## Licence: GNU GENERAL PUBLIC LICENSE Version 3    ##
     ######################################################
     ## Kali (links.sharktastica.co.uk)                  ##
     ######################################################
+
+    Reference: https://www.phatcode.net/res/221/files/vbe20.pdf
 */
 
 
 
-#include "shorkmenu.h"
+#include "lrmi.h"
 #include "vbe.h"
 
-#include <errno.h>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <sys/syscall.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <errno.h>
 #include <unistd.h>
+#include <sys/io.h>
 
 
 
-int VBE_INITIALISED = 0;
-void *LOW_MEM = NULL;
-int MEM_FD = -1;
-uint16_t MODE_LIST[MODE_LIST_MAX];
-int MODE_LIST_COUNT = 0;
-int MODE_LIST_LOADED = 0;
+// VBE error message buffer
+static char LAST_ERROR[ERR_MSG_BUFFER_LEN] = "";
+// Real-mode scratch buffer
+static char *REAL_MODE_SCRATCH = NULL;
+// Flags if the VBE system is initialised
+static int VBE_INITIALISED = 0;
+// VBE mode numbers buffer
+static uint16_t VBE_MODES[MAX_VBE_MODES];
+// VBE mode numbers buffer current count
+static int VBE_MODES_COUNT = 0;
 
 
 
-static void * __attribute__((noinline)) xferPtr(void)
+/**
+ * qsort comparator for uint16_t values.
+ */
+static int cmpU16(const void *a, const void *b)
 {
-    return (void*)(uintptr_t)XFER_ADDR;
+    return (int)*(const uint16_t *)a - (int)*(const uint16_t *)b;
 }
 
 /**
- * Loads MODE_LIST with supported VESA mode numbers found from a AX=4F00h call.
- * @return 1 if at least one mode loaded; 0 if none or error
+ * qsort comparator for VBEMode entries.
  */
-int loadModeList(void)
+static int cmpVBEMode(const void *a, const void *b)
 {
-    if (MODE_LIST_LOADED)
-        return MODE_LIST_COUNT > 0;
-    // We set MODE_LIST_LOADED to 1 even if this func ultimately fails to
-    // prevent endless, fruitless retrying later...
-    MODE_LIST_LOADED = 1;
-    MODE_LIST_COUNT = 0;
+    const VBEMode *ma = a;
+    const VBEMode *mb = b;
 
-    VBE_INFO_BLOCK info;
-    if (vbeGetInfo(&info) != 1)
-        return 0;
-
-    unsigned seg = (unsigned)(info.videoModePtr >> 16) & 0xFFFF;
-    unsigned off = (unsigned)(info.videoModePtr & 0xFFFF);
-    uintptr_t addr = ((uintptr_t)seg << 4) + off;
-
-    // Guard against going above the low 1MB we actually mapped
-    if (addr + (MODE_LIST_MAX * 2) > 0x100000)
-        return 0;
-
-    uint16_t *modes = (uint16_t*)addr;
-    for (int i = 0; i < MODE_LIST_MAX; i++)
-    {
-        if (modes[i] == 0xFFFF) break;
-        MODE_LIST[MODE_LIST_COUNT++] = modes[i];
-    }
-
-    return MODE_LIST_COUNT > 0;
-}
-
-/**
- * Runs a real-mode INT 10h call via the kernel's VM86OLD syscall.
- * @param inout CPU registers to work with (passed by reference)
- * @return 1 if successful; 0 if not
- */
-int runInt10(VM86_REGS *inout)
-{
-    VM86_BLOCK vm;
-    memset(&vm, 0, sizeof(vm));
-
-    // Load the requested register values (inout) then point CS:EIP to the
-    // real-mode stub to run
-    vm.regs = *inout;
-    vm.regs.cs  = STUB_SEG;
-    vm.regs.eip = 0;
-    vm.regs.ss  = STACK_SEG;
-    vm.regs.esp = STACK_OFF;
-    vm.regs.eflags = VM_FLAG | IOPL3_FLAG;
-    vm.regs.ds = vm.regs.es;
-
-    // Tell the kernel to trap INT 0xFF back to us
-    vm.int_revectored.__map[0xFF / 32] |= 1UL << (0xFF % 32);
-
-    for (int i = 0; i < 128; i++)
-    {
-        // Hand control to the CPU in VM86 mode; returns when trap occurs
-        long ret = syscall(SYS_VM86OLD, &vm);
-        if (ret < 0)
-            return 0;
-
-        // Reached our INT 0xFF sentinel, so return the result registers via
-        // inout...
-        if (VM86_TYPE(ret) == VM86_INTX && VM86_ARG(ret) == 0xFF)
-        {
-            *inout = vm.regs;
-            return 1;
-        }
-
-        // On VM86_UNKNOWN...
-        if (VM86_TYPE(ret) == 1)
-            return 0;
-    }
-
+    if (ma->x != mb->x)
+        return (ma->x > mb->x) ? 1 : -1;
+    if (ma->y != mb->y)
+        return (ma->y > mb->y) ? 1 : -1;
+    if (ma->bpp != mb->bpp)
+        return (ma->bpp > mb->bpp) ? 1 : -1;
+    if (ma->vga != mb->vga)
+        return (ma->vga > mb->vga) ? 1 : -1;
     return 0;
 }
 
 /**
- * Makes an AX=4F00h call to get VBE_INFO_BLOCK. We need it for its videoModePtr,
- * which points to a list of mode numbers the BIOS actually supports.
- * @param out Retrieved VBE_INFO_BLOCK (passed by reference)
- * @return 1 if successful; 0 if not
+ * Converts a real-mode segment:offset far pointer into a flat pointer.
+ * Address = (segment * 16) + offset
+ * @param segoff 32-bit far pointer
+ * @return Pointer into the low 1MB
  */
-int vbeGetInfo(VBE_INFO_BLOCK *out)
+static void *segOffToPtr(uint32_t segoff)
 {
-    if (!VBE_INITIALISED || !out)
-        return 0;
-
-    memset(xferPtr(), 0, sizeof(VBE_INFO_BLOCK));
-
-    VM86_REGS regs;
-    memset(&regs, 0, sizeof(regs));
-    regs.eax = 0x4F00;
-    regs.es  = XFER_SEG;
-    regs.edi = 0;
-
-    if (runInt10(&regs) != 1)
-        return 0;
-
-    if ((regs.eax & 0xFFFF) != VBE_SUCESS)
-        return 0;
-
-    memcpy(out, xferPtr(), sizeof(VBE_INFO_BLOCK));
-    return 1;
+    // High word = segment
+    uint32_t seg = segoff >> 16;
+    // Low word  = offset
+    uint32_t off = segoff & 0xFFFF;
+    return (void *)(uintptr_t)((seg << 4) + off);
 }
 
 /**
- * Makes an AX=4F01h call to get VBE_INFO_MODE_BLOCK. We need it as a fallback
- * method for when AX=4F00h fails.
- * @param vesaMode VESA mode number to query
- * @param out Retrieved VBE_INFO_MODE_BLOCK (passed by reference)
- * @return 1 if successful; 0 if not
+ * Issues a VBE function call via INT 10h through LRMI.
+ * @param buffer Buffer for the BIOS to read/fill
+ * @param eax EAX register value (e.g. for VBE function number)
+ * @param ecx ECX register value (e.g. for mode number to query)
+ * @return 0 if successful; -1 if failed or BIOS reported error
  */
-int vbeGetModeInfo(int vesaMode, VBE_INFO_MODE_BLOCK *out)
+static int vbeCall(void *buffer, uint16_t eax, unsigned ecx)
 {
-    if (!VBE_INITIALISED || !out)
-        return 0;
+    struct LRMI_regs regs;
+    memset(&regs, 0, sizeof regs);
+    regs.eax = eax;
+    regs.ecx = ecx;
+    regs.es = (unsigned)(uintptr_t)buffer >> 4;
+    regs.edi = (unsigned)(uintptr_t)buffer & 0xF;
 
-    memset(xferPtr(), 0, sizeof(VBE_INFO_MODE_BLOCK));
-
-    VM86_REGS regs;
-    memset(&regs, 0, sizeof(regs));
-    regs.eax = 0x4F01;
-    regs.ecx = (unsigned)vesaMode;
-    regs.es  = XFER_SEG;
-    regs.edi = 0;
-
-    if (runInt10(&regs) != 1)
-        return 0;
-
-    if ((regs.eax & 0xFFFF) != VBE_SUCESS)
-        return 0;
-
-    memcpy(out, xferPtr(), sizeof(VBE_INFO_MODE_BLOCK));
-    return 1;
+    if (!LRMI_int(0x10, &regs))
+        return -1;
+    return ((regs.eax & 0xFFFF) == 0x004F) ? 0 : -1;
 }
 
 /**
- * Makes preparations to enter VM86 mode. Maps low 1MB of physical memory and
- * creates real-mode call stub for VM86.
- * @return 1 if successful; 0 if not
+ * Records an error message into the LAST_ERROR buffer, releases any allowed
+ * VBE resources, and returns -1 so it can be used as the return value.
+ * @param format printf-style format string
+ * @param ... Arguments for format string
+ * @return Always -1
+ */
+static int vbeFail(const char *format, ...)
+{
+    va_list ap;
+    va_start(ap, format);
+    vsnprintf(LAST_ERROR, ERR_MSG_BUFFER_LEN, format, ap);
+    va_end(ap);
+
+    if (REAL_MODE_SCRATCH)
+    {
+        LRMI_free_real(REAL_MODE_SCRATCH);
+        REAL_MODE_SCRATCH = NULL;
+    }
+    iopl(0);
+    VBE_INITIALISED = 0;
+    return -1;
+}
+
+
+
+/**
+ * Returns a sorted list of VBE modes for the given type.
+ * @param target VBE mode type to fetch
+ * @param count Return list size; -1 on error
+ * @return Sorted list if successful; NULL if no modes found or error
+ */
+VBEMode *getVBEModes(VBE_MODE_TYPE target, int *count)
+{
+    if (!count)
+        return NULL;
+    *count = -1;
+
+    if (!VBE_INITIALISED)
+    {
+        snprintf(LAST_ERROR, ERR_MSG_BUFFER_LEN, "ERROR: VBE system not"
+            "initialised");
+        return NULL;
+    }
+
+    VBEMode *out = malloc((VBE_MODES_COUNT ? VBE_MODES_COUNT : 1) *
+        sizeof *out);
+    if (!out)
+    {
+        snprintf(LAST_ERROR, ERR_MSG_BUFFER_LEN, "ERROR: could not allocate "
+            "memory for VBEMode list");
+        return NULL;
+    }
+
+    ModeInfoBlock *mi = (ModeInfoBlock *)(REAL_MODE_SCRATCH +
+        VBE_INFO_BLOCK_SIZE);
+
+    int noModes = 0;
+    for (int i = 0; i < VBE_MODES_COUNT; i++)
+    {
+        memset(mi, 0, MODE_INFO_BLOCK_SIZE);
+        if (vbeCall(mi, 0x4F01, VBE_MODES[i]))
+            // BIOS rejected this mode
+            continue;
+
+        // Same filter as kernel's vesa_probe() - allows VBE text and
+        // graphics with LFB through
+        int text = (mi->ModeAttributes & 0x15) == 0x05;
+        int graphics = !text && (mi->ModeAttributes & 0x99) == 0x99 &&
+            (mi->MemoryModel == 4 || mi->MemoryModel == 6) &&
+            mi->NumberOfPlanes == 1;
+        if (!graphics && !text)
+            continue;
+
+        VBE_MODE_TYPE type = text ? VMT_TEXT : VMT_LFB;
+        if (type != target)
+            continue;
+
+        out[noModes].type = type;
+        out[noModes].x = mi->XResolution;
+        out[noModes].y = mi->YResolution;
+        out[noModes].bpp = text ? 0 : mi->BitsPerPixel;
+        out[noModes].vga = VBE_MODES[i] + VIDEO_FIRST_VBE;
+        noModes++;
+    }
+
+    if (noModes == 0)
+    {
+        free(out);
+        *count = 0;
+        return NULL;
+    }
+    qsort(out, noModes, sizeof *out, cmpVBEMode);
+
+    VBEMode *tmp = realloc(out, noModes * sizeof *out);
+    if (tmp)
+        out = tmp;
+    *count = noModes;
+    return out;
+}
+
+/**
+ * @return The last VBE system error message (is never NULL)
+ */
+const char *vbeGetError(void)
+{
+    return LAST_ERROR;
+}
+
+/**
+ * Prepare for BIOS calls by gaining I/O port access, setups LRMI, and reads
+ * possible VBE modes into a buffer.
+ * @return 0 if successful; -1 if not
  */
 int vbeInit(void)
 {
-    // Code not ready - remove this return once it is!
-    return 1;
-
     if (VBE_INITIALISED)
-        return 1;
-    if (geteuid() != 0)
         return 0;
+    if (iopl(3))
+        return vbeFail("ERROR: iopl(3): %s", strerror(errno));
+    if (!LRMI_init())
+        return vbeFail("ERROR: LRMI_init failed");
+    REAL_MODE_SCRATCH = LRMI_alloc_real(
+        VBE_INFO_BLOCK_SIZE + MODE_INFO_BLOCK_SIZE);
+    if (!REAL_MODE_SCRATCH)
+        return vbeFail("ERROR: could not allocate real-mode memory");
 
-    MEM_FD = open("/dev/mem", O_RDWR);
-    if (MEM_FD < 0)
-        return 0;
+    VbeInfoBlock *vi;
+    vi = (VbeInfoBlock*)REAL_MODE_SCRATCH;
+    memset(REAL_MODE_SCRATCH, 0, VBE_INFO_BLOCK_SIZE);
 
-    // Map the first 1MB of physical memory
-    LOW_MEM = mmap((void*)0, 0x100000, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_SHARED | MAP_FIXED, MEM_FD, 0);
-    if (LOW_MEM == MAP_FAILED)
+    // Ask for VBE2+ info (if available)
+    memcpy(vi->VbeSignature, "VBE2", 4);
+    if (vbeCall(vi, 0x4F00, 0) || memcmp(vi->VbeSignature, "VESA", 4))
+        return vbeFail("WARNING: VBE not supported");
+
+    // We need 1.2+
+    if (vi->VbeVersion < 0x0102)
+        return vbeFail("WARNING: VBE too old (need >= 1.2)"); 
+
+    // Get the VBE mode
+    VBE_MODES_COUNT = 0;
+    uint16_t *p = segOffToPtr(vi->VideoModePtr);
+    // Stop walking at 0xFFFF (BIOS' end-of-list market) or MAX_VBE_MODES
+    while (*p != 0xFFFF && VBE_MODES_COUNT < MAX_VBE_MODES)
     {
-        close(MEM_FD);
-        MEM_FD = -1;
-        return 0;
+        // ~0x1FF masks off everything above bit 8
+        if (!(*p & ~0x1FF))
+            VBE_MODES[VBE_MODES_COUNT++] = *p;
+        p++;
     }
+    qsort(VBE_MODES, VBE_MODES_COUNT, sizeof VBE_MODES[0], cmpU16);
 
-    // Prepare opcodes for runInt10() to run to enter VM86 mode (int 0x10 + int
-    // 0xFF)
-    unsigned char *stub = (unsigned char*)(uintptr_t)STUB_ADDR;
-    stub[0] = 0xCD; stub[1] = 0x10;
-    stub[2] = 0xCD; stub[3] = 0xFF;
-
+    LAST_ERROR[0] = '\0';
     VBE_INITIALISED = 1;
-    return 1;
+    return 0;
 }
 
 /**
- * Unmaps low memory. Use immediately after use VM86 is no longer needed.
+ * Releases the real-mode scratch buffer and drops I/O port access.
  */
 void vbeShutdown(void)
 {
-    // Code not ready - remove this return once it is!
-    return;
+    if (!VBE_INITIALISED)
+        return;
 
-    if (LOW_MEM)
-        munmap(LOW_MEM, 0x100000);
-    if (MEM_FD >= 0)
-        close(MEM_FD);
-    LOW_MEM = NULL;
-    MEM_FD = -1;
-    VBE_INITIALISED = 0;
-    MODE_LIST_LOADED = 0;
-    MODE_LIST_COUNT = 0;
-}
-
-/**
- * Checks if the give Linux VGA mode number represents a resolution reported as
- * available by VBE.
- * @param vgaMode Linux VGA mode number to query
- * @return 1 if available; 0 if not
- */
-int vgaModeAvailable(int vgaMode)
-{
-    // Code not ready - remove this return once it is!
-    return 1;
-
-    int vesaMode = vgaToVESAMode(vgaMode);
-    if (vesaMode < 0)
-        return 0;
-
-    // Check the list of VESA mode numbers returned by AX=4F00h to see if our
-    // number is present
-    if (loadModeList())
+    if (REAL_MODE_SCRATCH)
     {
-        for (int i = 0; i < MODE_LIST_COUNT; i++)
-            // Check with and without "use linear framebuffer" bit (0x4000) set
-            // in case AX=4F00h was called with it
-            if (MODE_LIST[i] == vesaMode || MODE_LIST[i] == (vesaMode | 0x4000))
-                return 1;
+        LRMI_free_real(REAL_MODE_SCRATCH);
+        REAL_MODE_SCRATCH = NULL;
     }
-
-    // If AX=4F00h failed or returned nothing, try probing for the specific
-    // mode with AX=4F01h instead. This is known to be required for VMware
-    // SVGA Adapter II.
-    VBE_INFO_MODE_BLOCK info;
-    if (vbeGetModeInfo(vesaMode, &info) != 1)
-        return 0;
-    // Make sure the mode has linear frame buffer (LFB)
-    int hasLFB = (info.modeAttribs & VBE_MODE_LFB_AVAILABLE) ? 1 : 0;
-    return ((info.modeAttribs & VBE_MODE_SUPPORTED) && hasLFB) ? 1 : 0;
-}
-
-/**
- * Converts a Linux VGA mode number to a real VESA mode number.
- * @param vgaMode VGA mode number to convert
- * @return Result VESA mode number if successful; -1 if invalid
- */
-int vgaToVESAMode(int vgaMode)
-{
-    int vesaMode = vgaMode - 0x200;
-    if (vesaMode < 0x100 || vesaMode > 0x8FF)
-        return -1;
-    return vesaMode;
+    iopl(0);
+    VBE_MODES_COUNT = 0;
+    VBE_INITIALISED = 0;
 }

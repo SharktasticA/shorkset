@@ -1,3 +1,6 @@
 [submodule "shorkcommon"]
 	path = shorkcommon
 	url = https://github.com/SharktasticA/shorkcommon
+[submodule "lrmi"]
+	path = lrmi
+	url = https://github.com/SharktasticA/lrmi.git

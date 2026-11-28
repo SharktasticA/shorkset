@@ -16,7 +16,6 @@
 #include "general.h"
 #include "shorkmenu.h"
 #include "shorkset.h"
-#include "vbe.h"
 
 #include <fcntl.h>
 #include <net/if.h>
@@ -73,6 +72,52 @@ int MODULE_DEVS_NO = 0;
 int MODULES_NO = 0;
 NetIfEntry NET_IFS[MAX_NET_IFS_ENTRIES] = {0};
 int NET_IFS_NO = 0;
+
+
+
+#ifdef FB
+/**
+ * Appends a heading and list of VBE modes of a given type to the given
+ * menu. Adds nothing if no modes found.
+ * @param menu Menu to append to
+ * @param menuSize Menu's current size
+ * @param heading Text for the static menu item above the appended section
+ * @param type What type of VBE mode to get
+ * @return Menu's updated size
+ */
+int appendVBESection(MenuItem *menu, int menuSize, const char *heading,
+    VBE_MODE_TYPE type)
+{
+    int count = 0;
+    VBEMode *modes = getVBEModes(type, &count);
+    if (!modes || count <= 0)
+        return menuSize;
+
+    MenuItem head = { "", "", NULL, NULL, 1, 1 };
+    snprintf(head.name, MENU_ITEM_NAME_LEN, "%s", heading);
+    menu[menuSize++] = head;
+
+    for (int i = 0; i < count; i++)
+    {
+        MenuItem item = { "", "", NULL, NULL, 1, 0 };
+        snprintf(item.id, MENU_ITEM_ID_LEN, "%d", modes[i].vga);
+
+        // VBE text mode
+        if (type == VMT_TEXT)
+            snprintf(item.name, MENU_ITEM_NAME_LEN, "%dx%d (%d)",
+                modes[i].x, modes[i].y, modes[i].vga);
+        // VBE2+ resolution
+        else
+            snprintf(item.name, MENU_ITEM_NAME_LEN, "%dx%d@%d (%d)",
+                modes[i].x, modes[i].y, modes[i].bpp, modes[i].vga);
+
+        menu[menuSize++] = item;
+    }
+
+    free(modes);
+    return menuSize;
+}
+#endif
 
 
 
@@ -1066,9 +1111,9 @@ void showDispResMenu(void)
     {
         char msgTitle[32] = "Select display resolution";
         char msgBody[250] = "The force vga16fb mode is currently enabled, "
-            "which overrides any text or VESA mode you may select. Please "
-            "disable that mode in \"Drivers\" -> \"Framebuffers\" before "
-            "continuing.";
+            "which overrides any text or resolution mode you may select. "
+            "Please disable that mode in \"Drivers\" -> \"Framebuffers\" "
+            "before continuing.";
 
         WORD_WRAPPED *wrapped = wordWrap(msgBody, TERM_SIZE.ws_col,
             NULL, NULL, 0, 0);
@@ -1078,59 +1123,29 @@ void showDispResMenu(void)
         return;
     }
 
-    MenuItem rawMenu[] = {
-        { "",       "Text modes (col x row)", NULL, NULL, 1, 1 },
-        { "3840",   "80x25", NULL, NULL, 1, 0 },
-        { "3843",   "80x28", NULL, NULL, 1, 0 },
-        { "3846",   "80x34", NULL, NULL, 1, 0 },
-        { "3842",   "80x43", NULL, NULL, 1, 0 },
-        { "3841",   "80x50", NULL, NULL, 1, 0 },
-        { "3847",   "80x60", NULL, NULL, 1, 0 },
-#ifdef FB
-        { "",       "VBE resolutions (width x height x bits)", NULL, NULL, 1, 1 },
-        { "782",    "320x200x16", NULL, NULL, 1, 0 },
-        { "783",    "320x200x24", NULL, NULL, 1, 0 },
-
-        { "768",    "640x400x8", NULL, NULL, 1, 0 },
-        { "802",    "640x400x16", NULL, NULL, 1, 0 },
-        { "803",    "640x400x24", NULL, NULL, 1, 0 },
-
-        { "769",    "640x480x8", NULL, NULL, 1, 0 },
-        { "785",    "640x480x16", NULL, NULL, 1, 0 },
-        { "786",    "640x480x24", NULL, NULL, 1, 0 },
-
-        { "770",    "800x600x4", NULL, NULL, 1, 0 },
-        { "771",    "800x600x8", NULL, NULL, 1, 0 },
-        { "788",    "800x600x16", NULL, NULL, 1, 0 },
-        { "789",    "800x600x24", NULL, NULL, 1, 0 },
-
-        { "772",    "1024x768x4", NULL, NULL, 1, 0 },
-        { "773",    "1024x768x8", NULL, NULL, 1, 0 },
-        { "791",    "1024x768x16", NULL, NULL, 1, 0 },
-        { "792",    "1024x768x24", NULL, NULL, 1, 0 },
-
-        { "774",    "1280x1024x4", NULL, NULL, 1, 0 },
-        { "775",    "1280x1024x8", NULL, NULL, 1, 0 },
-        { "794",    "1280x1024x16", NULL, NULL, 1, 0 },
-        { "795",    "1280x1024x24", NULL, NULL, 1, 0 }
-#endif
+    MenuItem menu[DISP_MENU_MAX] = {
+        { "",       "VGA text modes (col x row)", NULL, NULL, 1, 1 },
+        { "3840",   "80x25 (3840)", NULL, NULL, 1, 0 },
+        { "3843",   "80x28 (3843)", NULL, NULL, 1, 0 },
+        { "3846",   "80x34 (3846)", NULL, NULL, 1, 0 },
+        { "3842",   "80x43 (3842)", NULL, NULL, 1, 0 },
+        { "3841",   "80x50 (3841)", NULL, NULL, 1, 0 },
+        { "3847",   "80x60 (3847)", NULL, NULL, 1, 0 }
     };
-    int rawMenuSize = sizeof(rawMenu) / sizeof(rawMenu[0]);
+    int menuSize = 7;
 
-    // Filter menu to just what should actually be visible
-    MenuItem menu[rawMenuSize];
-    int menuSize = 0;
 #ifdef FB
-    vbeInit();
+    if (vbeInit() == 0)
+    {
+        showDialog("Detecting available resolutions - please wait.", 50);
+        menuSize = appendVBESection(menu, menuSize,
+            "VBE text modes (col x row)", VMT_TEXT);
+        menuSize = appendVBESection(menu, menuSize,
+            "VBE2+ resolutions (width x height @ bits)",
+            VMT_LFB);
+        vbeShutdown();
+    }
 #endif
-    for (int i = 0; i < rawMenuSize; i++)
-        if (rawMenu[i].isStatic || countSubstrs(rawMenu[i].name, "x") == 1 || vgaModeAvailable(atoi(rawMenu[i].id)))
-            menu[menuSize++] = rawMenu[i];
-#ifdef FB
-    vbeShutdown();
-#endif
-    if (menuSize == 8)
-        menuSize--;
 
     int running = 1;
     int cursorX = 1;
@@ -3908,7 +3923,7 @@ void toggleVGAFB16Force(void)
         "By enabling this mode, the vga16fb driver will be forced to bind "
             "when a compatible display card is found. It should only be "
             "used if you know you have EGA- or VGA-compatible hardware. "
-            "This will ignore your selected text mode or VESA resolution, "
+            "This will ignore your selected text mode or resolution, "
             "and the \"display resolution\" menu will be disabled until "
             "you disable this mode. Do you wish to continue?"))
         return;
