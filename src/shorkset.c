@@ -60,6 +60,7 @@ int EXIT_NO = 0;
 char KERNEL_VER[KERNEL_VER_LEN] = {0};
 char KEYMAPS[MAX_KEYMAPS][PATH_MAX] = {0};
 int KEYMAPS_COUNT = 0;
+int IS_FS_MODULES = 0;
 int IS_INP_MODULES = 0;
 int IS_NET_MODULES = 0;
 int IS_PBR_MODULES = 0;
@@ -729,7 +730,9 @@ int loadModules(void)
             MODULES[MODULES_NO].description = fields[4];
 
             // Flag which driver categories were sound
-            if (!IS_INP_MODULES && strcmp(fields[2], "inp") == 0)
+            if (!IS_FS_MODULES && strcmp(fields[2], "fs") == 0)
+                IS_FS_MODULES = 1;
+            else if (!IS_INP_MODULES && strcmp(fields[2], "inp") == 0)
                 IS_INP_MODULES = 1;
             else if (!IS_NET_MODULES && strcmp(fields[2], "net") == 0)
                 IS_NET_MODULES = 1;
@@ -1112,8 +1115,8 @@ void showDispResMenu(void)
         char msgTitle[32] = "Select display resolution";
         char msgBody[250] = "The force vga16fb mode is currently enabled, "
             "which overrides any text or resolution mode you may select. "
-            "Please disable that mode in \"Drivers\" -> \"Framebuffers\" "
-            "before continuing.";
+            "Please disable that mode in \"Drivers & modules\" -> "
+            "\"Framebuffers\" before continuing.";
 
         WORD_WRAPPED *wrapped = wordWrap(msgBody, TERM_SIZE.ws_col,
             NULL, NULL, 0, 0);
@@ -1248,6 +1251,10 @@ void showDriverCatsMenu(void)
             IS_VESAFB && IS_VGA16FB
         },
         {
+            "fs", "Filesystem", NULL, showFSDriversMenu,
+            IS_FS_MODULES, 0
+        },
+        {
             "inp", "Input device", NULL, showInpDriversMenu,
             IS_INP_MODULES, 0
         },
@@ -1359,8 +1366,12 @@ void showDriversListMenu(const char *cat)
         {
             snprintf(menu[menuSize].id, sizeof(menu[i].id), "%s",
                 MODULES[i].name);
-            snprintf(menu[menuSize].name, sizeof(menu[i].name), "%s (%s)",
-                MODULES[i].description, MODULES[i].bus);
+            if (strcmp(MODULES[i].bus, "N/A") != 0)
+                snprintf(menu[menuSize].name, sizeof(menu[i].name),
+                    "%s (%s)", MODULES[i].description, MODULES[i].bus);
+            else
+                snprintf(menu[menuSize].name, sizeof(menu[menuSize].name),
+                    "%s", MODULES[i].description);
             menu[menuSize].payload = NULL;
             menu[menuSize].action = NULL;
             menu[menuSize].isVisible = 1;
@@ -1378,32 +1389,38 @@ void showDriversListMenu(const char *cat)
 
     char title[32] = {0};
     char msg[300] = {0};
-    if (strcmp(cat, "inp") == 0)
+    if (strcmp(cat, "fs") == 0)
     {
-        snprintf(title, 32, "Toggle input device driver");
-        snprintf(msg, 300, "Select one or more drivers to load or unload "
+        snprintf(title, 32, "Filesystem drivers & modules");
+        snprintf(msg, 300, "Select one or more items to load or unload "
+            "their Linux modules.");
+    }
+    else if (strcmp(cat, "inp") == 0)
+    {
+        snprintf(title, 32, "Input device drivers & modules");
+        snprintf(msg, 300, "Select one or more items to load or unload "
             "their Linux modules. Note: AT and PS/2 keyboards, and serial "
             "and PS/2 mice, should already be covered by the kernel's "
             "built-in drivers.");
     }
     else if (strcmp(cat, "net") == 0)
     {
-        snprintf(title, 32, "Toggle network interface driver");
-        snprintf(msg, 300, "Select one or more drivers to load or unload "
+        snprintf(title, 32, "Network interface drivers & modules");
+        snprintf(msg, 300, "Select one or more items to load or unload "
             "their Linux modules. PCMCIA devices require a PCMCIA bridge "
             "driver to be loaded first.");
     }
     else if (strcmp(cat, "pbr") == 0)
     {
-        snprintf(title, 32, "Toggle PCMCIA bridge driver");
-        snprintf(msg, 200, "Select a driver to load or unload its Linux "
-            "module.");
+        snprintf(title, 32, "PCMCIA bridge drivers & modules");
+        snprintf(msg, 300, "Select an item to load or unload its Linux "
+            "module. You should only need one at a time.");
     }
     else if (strcmp(cat, "snd") == 0)
     {
-        snprintf(title, 32, "Toggle sound card driver");
-        snprintf(msg, 200, "Select a driver to load or unload its Linux "
-            "module.");
+        snprintf(title, 32, "Sound card drivers & modules");
+        snprintf(msg, 300, "Select an item to load or unload its Linux "
+            "module. You should only need one at a time.");
     }
 
     while (running)
@@ -1665,6 +1682,11 @@ void showFBDriversMenu(void)
                 break;
         }
     }
+}
+
+void showFSDriversMenu(void)
+{
+    showDriversListMenu("fs");
 }
 
 /**
@@ -2829,11 +2851,11 @@ int showMainMenu(void)
         },
         {
             "drv",
-            "Drivers",
+            "Drivers & modules",
             "",
             showDriverCatsMenu,
-            getFBDrivers() || IS_INP_MODULES || IS_NET_MODULES ||
-            IS_PBR_MODULES || IS_SND_MODULES
+            getFBDrivers() || IS_FS_MODULES || IS_INP_MODULES ||
+                IS_NET_MODULES || IS_PBR_MODULES || IS_SND_MODULES
         },
         { 
             "swp",
@@ -2975,7 +2997,7 @@ void showModuleDevices(const char *id, const char *name)
 {
     int foundDevs = 0;
     char devList[4096] = "It is possible that there are other devices this "
-        "driver module may support. If you find such a device not on this "
+        "driver/module may support. If you find such a device not on this "
         "list, please report compatibility via the SHORK 486 or SHORKSET "
         "GitHub repositories.\n\n";
     for (int i = 0; i < MODULE_DEVS_NO; i++)
@@ -3006,11 +3028,11 @@ void showModuleDevices(const char *id, const char *name)
     }
     else
     {
-        char msgBody[400] = "No compatible device list for this driver "
+        char msgBody[400] = "No compatible device list for this driver/"
             "module is available (yet). Besides any devices referred to in "
-            "the given driver module name, there may be other devices that "
-            "this driver module may support. If you find a device "
-            "compatible with this driver module that is not referred to "
+            "the given driver/module name, there may be other devices that "
+            "this driver/module may support. If you find a device "
+            "compatible with this driver/module that is not referred to "
             "anywhere, please report compatibility via the SHORK 486 or "
             "SHORKSET GitHub repositories.";
 
@@ -3159,8 +3181,8 @@ void showNetManMenu(void)
     {
         snprintf(msg, 200, "No network interfaces were found. Please "
             "ensure your network controllers are properly installed and "
-            "that you have selected the correct drivers in the \"Drivers\" "
-            "menu.");
+            "that you have selected the correct drivers in the \"Drivers & "
+            "modules\" menu.");
     }
 
     int running = 1;
@@ -3664,8 +3686,8 @@ void toggleDriver(const ModuleEntry *mod)
             char msgBody[350] = "A PCMCIA bridge driver is needed before a "
                 "PCMCIA device driver can be loaded. Without it, there is "
                 "no way to detect or communicate with an inserted PCMCIA "
-                "card. Please return to the driver category menu and "
-                "select a PCMCIA bridge, before returning here.";
+                "card. Please return to the \"Drivers & modules\" menu and "
+                "select a PCMCIA bridge before returning here.";
 
             WORD_WRAPPED *wrapped = wordWrap(msgBody, TERM_SIZE.ws_col,
                 NULL, NULL, 0, 0);
@@ -3676,8 +3698,8 @@ void toggleDriver(const ModuleEntry *mod)
         }
     
         char dlgMsg[256];
-        snprintf(dlgMsg, 256, "The Linux module for the %s driver is being "
-            "loaded. Please wait.", mod->description);
+        snprintf(dlgMsg, 256, "The %s driver/module is being loaded. "
+            "Please wait.", mod->description);
         showDialog(dlgMsg, 50);
         sleep(1);
 
@@ -3688,8 +3710,9 @@ void toggleDriver(const ModuleEntry *mod)
             tcflush(STDIN_FILENO, TCIFLUSH);
 
             char msgTitle[MENU_ITEM_NAME_LEN];
-            snprintf(msgTitle, MENU_ITEM_NAME_LEN, "Could not load driver");
-            char msgBody[480] = "The selected driver's Linux module could "
+            snprintf(msgTitle, MENU_ITEM_NAME_LEN,
+                "Could not load driver/module");
+            char msgBody[480] = "The selected driver/module could "
                 "not be loaded. This likely means the hardware it targets "
                 "is not present or addressable, and the module could not "
                 "load without it. Please ensure the target hardware is "
@@ -3717,8 +3740,8 @@ void toggleDriver(const ModuleEntry *mod)
     else
     {
         char dlgMsg[256];
-        snprintf(dlgMsg, 256, "The Linux module for the %s driver is being "
-            "unloaded. Please wait.", mod->description);
+        snprintf(dlgMsg, 256, "The %s driver/module is being unloaded. "
+            "Please wait.", mod->description);
         showDialog(dlgMsg, 50);
         sleep(1);
 
@@ -3734,10 +3757,10 @@ void toggleDriver(const ModuleEntry *mod)
     
             char msgTitle[MENU_ITEM_NAME_LEN];
             snprintf(msgTitle, MENU_ITEM_NAME_LEN,
-                "Could not unload driver");
-            char msgBody[480] = "The selected driver's Linux module could "
-                "not be unloaded immediately. This could be due to the "
-                "driver being in use. It has been removed from SHORKSET's "
+                "Could not unload driver/module");
+            char msgBody[480] = "The selected driver/module could not be "
+                "unloaded immediately. This could be due to it being "
+                "currently in use. It has been removed from SHORKSET's "
                 "saved configuration so that it will not be loaded upon "
                 "reboot.";
 
