@@ -82,3 +82,5 @@ snd_jazz16,kernel/sound/isa/sb/snd-jazz16.ko.gz,snd,ISA,Media Vision Jazz16
 snd_nm256,kernel/sound/pci/nm256/snd-nm256.ko.gz,snd,PCI,NeoMagic NM256AV/ZX
 snd_opl3sa2,kernel/sound/isa/snd-opl3sa2.ko.gz,snd,ISA,Yamaha OPL3-SA2/SA3
 snd_ymfpci,kernel/sound/pci/ymfpci/snd-ymfpci.ko.gz,snd,PCI,Yamaha YMF724/740/744/754
+ch,kernel/drivers/scsi/ch.ko.gz,str,N/A,SCSI media changer
+st,kernel/drivers/scsi/st.ko.gz,str,N/A,SCSI tape drive

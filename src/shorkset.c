@@ -65,6 +65,7 @@ int IS_INP_MODULES = 0;
 int IS_NET_MODULES = 0;
 int IS_PBR_MODULES = 0;
 int IS_SND_MODULES = 0;
+int IS_STR_MODULES = 0;
 int IS_VESAFB = 0;
 int IS_VGA16FB = 0;
 ModuleDevice MODULE_DEVS[MAX_MODULE_DEVS_ENTRIES] = {0};
@@ -740,6 +741,8 @@ int loadModules(void)
                 IS_PBR_MODULES = 1;
             else if (!IS_SND_MODULES && strcmp(fields[2], "snd") == 0)
                 IS_SND_MODULES = 1;
+            else if (!IS_STR_MODULES && strcmp(fields[2], "str") == 0)
+                IS_STR_MODULES = 1;
             MODULES_NO++;
         }
 
@@ -1269,6 +1272,10 @@ void showDriverCatsMenu(void)
         {
             "snd", "Sound card", NULL, showSndDriversMenu,
             IS_SND_MODULES, 0
+        },
+        {
+            "str", "Storage device", NULL, showStrDriversMenu,
+            IS_STR_MODULES, 0
         }
     };
     int rawMenuSize = sizeof(rawMenu) / sizeof(rawMenu[0]);
@@ -1422,6 +1429,12 @@ void showDriversListMenu(const char *cat)
         snprintf(msg, 300, "Select an item to load or unload its Linux "
             "module. You should only need one at a time.");
     }
+    else if (strcmp(cat, "str") == 0)
+    {
+        snprintf(title, 32, "Storage device drivers & modules");
+        snprintf(msg, 300, "Select one or more items to load or unload "
+            "their Linux modules.");
+    }
 
     while (running)
     {
@@ -1450,7 +1463,8 @@ void showDriversListMenu(const char *cat)
             printHeader(title);
             printMenu(menu, menuSize, msg, 1, TERM_SIZE.ws_col - 6,
                 menuSize, &cursorX, &cursorY, &cursorXPrev, &cursorYPrev);
-            printFooter("[jk] Navigate [i] Get compatibility [Enter] Toggle [q] Quit");
+            printFooter("[jk] Navigate [i] Get compatibility [Enter] "
+                "Toggle [q] Back");
         }
         else
         {
@@ -1550,7 +1564,7 @@ void showDynamicSwapMenu(void)
             printHeader("Dynamic swap");
             printMenu(menu, menuSize, msg, 1, TERM_SIZE.ws_col - 6,
                 menuSize, &cursorX, &cursorY, &cursorXPrev, &cursorYPrev);
-            printFooter("[jk] Navigate [Enter] Toggle [q] Quit");
+            printFooter("[jk] Navigate [Enter] Toggle [q] Back");
         }
         else
         {
@@ -1636,7 +1650,7 @@ void showFBDriversMenu(void)
             printHeader("Framebuffers");
             printMenu(menu, menuSize, msg, 1, TERM_SIZE.ws_col - 6,
                 menuSize, &cursorX, &cursorY, &cursorXPrev, &cursorYPrev);
-            printFooter("[jk] Navigate [Enter] Toggle [q] Quit");
+            printFooter("[jk] Navigate [Enter] Toggle [q] Back");
         }
         else
         {
@@ -2855,7 +2869,8 @@ int showMainMenu(void)
             "",
             showDriverCatsMenu,
             getFBDrivers() || IS_FS_MODULES || IS_INP_MODULES ||
-                IS_NET_MODULES || IS_PBR_MODULES || IS_SND_MODULES
+                IS_NET_MODULES || IS_PBR_MODULES || IS_SND_MODULES ||
+                IS_STR_MODULES
         },
         { 
             "swp",
@@ -2929,7 +2944,8 @@ int showMainMenu(void)
         {
             clearScreen();
             printHeader("SHORKSET");
-            printMenu(menu, menuSize, NULL, 1, TERM_SIZE.ws_col - 6, menuSize, &cursorX, &cursorY, &cursorXPrev, &cursorYPrev);
+            printMenu(menu, menuSize, NULL, 1, TERM_SIZE.ws_col - 6,
+                menuSize, &cursorX, &cursorY, &cursorXPrev, &cursorYPrev);
             printFooter("[jk] Navigate [Enter] Select [q] Quit");
         }
         else
@@ -2938,7 +2954,8 @@ int showMainMenu(void)
                 printf("\x1b[2;1H");
             else
                 printf("\x1b[3;1H");
-            printMenu(menu, menuSize, NULL, 1, TERM_SIZE.ws_col - 6, menuSize, &cursorX, &cursorY, &cursorXPrev, &cursorYPrev);
+            printMenu(menu, menuSize, NULL, 1, TERM_SIZE.ws_col - 6,
+                menuSize, &cursorX, &cursorY, &cursorXPrev, &cursorYPrev);
         }
 
         NavInput input = getNavInput();
@@ -3402,6 +3419,11 @@ void showPBrDriversMenu(void)
 void showSndDriversMenu(void)
 {
     showDriversListMenu("snd");
+}
+
+void showStrDriversMenu(void)
+{
+    showDriversListMenu("str");
 }
 
 void showSplashScreenMenu(void)

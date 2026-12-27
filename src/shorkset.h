@@ -141,6 +141,7 @@ extern int IS_INP_MODULES;
 extern int IS_NET_MODULES;
 extern int IS_PBR_MODULES;
 extern int IS_SND_MODULES;
+extern int IS_STR_MODULES;
 extern int IS_VESAFB;
 extern int IS_VGA16FB;
 extern ModuleDevice MODULE_DEVS[MAX_MODULE_DEVS_ENTRIES];
@@ -217,6 +218,7 @@ void showNetSelectIfs(void);
 void showPBrDriversMenu(void);
 void showSndDriversMenu(void);
 void showSplashScreenMenu(void);
+void showStrDriversMenu(void);
 void showVolumeMenu(void);
 
 void toggleDriver(const ModuleEntry*);
